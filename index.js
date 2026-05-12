@@ -14,7 +14,7 @@ const {
 const { joinVoiceChannel, getVoiceConnection } = require("@discordjs/voice");
 
 const PREFIX = "!";
-const OWNER_ID = "1444686375034028153";
+const OWNER_ID = "544462092602966026";
 
 // ─── Owner Check ──────────────────────────────────────────────────────────────
 
