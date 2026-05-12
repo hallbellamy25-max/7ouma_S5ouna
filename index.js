@@ -45,7 +45,10 @@ const slashCommands = [
     .setName("kick")
     .setDescription("Kick a member from the server")
     .addUserOption((o) =>
-      o.setName("user").setDescription("User to kick").setRequired(true)
+      o.setName("user").setDescription("User to kick (mention)").setRequired(false)
+    )
+    .addStringOption((o) =>
+      o.setName("userid").setDescription("User ID to kick (if not mentioning)").setRequired(false)
     )
     .addStringOption((o) =>
       o.setName("reason").setDescription("Reason for kick").setRequired(false)
@@ -56,7 +59,10 @@ const slashCommands = [
     .setName("ban")
     .setDescription("Ban a member from the server")
     .addUserOption((o) =>
-      o.setName("user").setDescription("User to ban").setRequired(true)
+      o.setName("user").setDescription("User to ban (mention)").setRequired(false)
+    )
+    .addStringOption((o) =>
+      o.setName("userid").setDescription("User ID to ban (if not mentioning)").setRequired(false)
     )
     .addStringOption((o) =>
       o.setName("reason").setDescription("Reason for ban").setRequired(false)
@@ -86,7 +92,10 @@ const slashCommands = [
     .setName("mute")
     .setDescription("Timeout (mute) a member")
     .addUserOption((o) =>
-      o.setName("user").setDescription("User to mute").setRequired(true)
+      o.setName("user").setDescription("User to mute (mention)").setRequired(false)
+    )
+    .addStringOption((o) =>
+      o.setName("userid").setDescription("User ID to mute (if not mentioning)").setRequired(false)
     )
     .addIntegerOption((o) =>
       o
@@ -105,7 +114,10 @@ const slashCommands = [
     .setName("unmute")
     .setDescription("Remove timeout from a member")
     .addUserOption((o) =>
-      o.setName("user").setDescription("User to unmute").setRequired(true)
+      o.setName("user").setDescription("User to unmute (mention)").setRequired(false)
+    )
+    .addStringOption((o) =>
+      o.setName("userid").setDescription("User ID to unmute (if not mentioning)").setRequired(false)
     )
     .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers),
 
@@ -113,7 +125,10 @@ const slashCommands = [
     .setName("warn")
     .setDescription("Warn a member")
     .addUserOption((o) =>
-      o.setName("user").setDescription("User to warn").setRequired(true)
+      o.setName("user").setDescription("User to warn (mention)").setRequired(false)
+    )
+    .addStringOption((o) =>
+      o.setName("userid").setDescription("User ID to warn (if not mentioning)").setRequired(false)
     )
     .addStringOption((o) =>
       o.setName("reason").setDescription("Reason for warning").setRequired(true)
@@ -211,11 +226,7 @@ function modEmbed({ action, target, moderator, reason, extra = "" }) {
     .setColor(colors[action] ?? 0x6b7280)
     .setTitle(`🔨 ${action}`)
     .addFields(
-      {
-        name: "User",
-        value: `${target.tag ?? target} (${target.id ?? target})`,
-        inline: true,
-      },
+      { name: "User", value: `${target.tag ?? target} (${target.id ?? target})`, inline: true },
       { name: "Moderator", value: `${moderator.tag}`, inline: true },
       { name: "Reason", value: reason || "No reason provided" }
     )
@@ -224,7 +235,26 @@ function modEmbed({ action, target, moderator, reason, extra = "" }) {
 }
 
 function noPermission(subject) {
-  return new EmbedBuilder().setColor(0xef4444).setDescription(`❌ ${subject}`);
+  return new EmbedBuilder()
+    .setColor(0xef4444)
+    .setDescription(`❌ ${subject}`);
+}
+
+// Resolves @mention OR raw user ID → GuildMember
+async function resolveMember(guild, arg) {
+  if (!arg) return null;
+  const id = arg.replace(/[<@!>]/g, ""); // strip mention formatting
+  try { return await guild.members.fetch(id); } catch { return null; }
+}
+
+// Resolves #mention OR raw channel ID → GuildChannel (voice only)
+async function resolveVoiceChannel(guild, arg) {
+  if (!arg) return null;
+  const id = arg.replace(/[<#>]/g, "");
+  try {
+    const ch = await guild.channels.fetch(id);
+    return ch?.type === ChannelType.GuildVoice ? ch : null;
+  } catch { return null; }
 }
 
 // ─── Slash Command Handler ────────────────────────────────────────────────────
@@ -244,175 +274,133 @@ client.on("interactionCreate", async (interaction) => {
   };
 
   if (commandName === "kick") {
-    const target = options.getMember("user");
+    const rawId = options.getString("userid");
+    const target = options.getMember("user") ?? (rawId ? await guild.members.fetch(rawId).catch(() => null) : null);
+    if (!target) return reply(noPermission("Please provide a valid user mention or ID."), true);
     const reason = options.getString("reason") || "No reason provided";
-    if (!target.kickable)
-      return reply(noPermission("I cannot kick this user."), true);
+    if (!target.kickable) return reply(noPermission("I cannot kick this user."), true);
     await target.kick(reason);
-    await reply(
-      modEmbed({ action: "Kick", target: target.user, moderator: user, reason })
-    );
-  } else if (commandName === "ban") {
-    const target = options.getMember("user");
+    await reply(modEmbed({ action: "Kick", target: target.user, moderator: user, reason }));
+  }
+
+  else if (commandName === "ban") {
+    const rawId = options.getString("userid");
+    const target = options.getMember("user") ?? (rawId ? await guild.members.fetch(rawId).catch(() => null) : null);
     const reason = options.getString("reason") || "No reason provided";
     const days = options.getInteger("days") ?? 0;
-    if (!target.bannable)
-      return reply(noPermission("I cannot ban this user."), true);
-    await target.ban({ deleteMessageDays: days, reason });
-    await reply(
-      modEmbed({ action: "Ban", target: target.user, moderator: user, reason })
-    );
-  } else if (commandName === "unban") {
+    if (target) {
+      if (!target.bannable) return reply(noPermission("I cannot ban this user."), true);
+      await target.ban({ deleteMessageDays: days, reason });
+      await reply(modEmbed({ action: "Ban", target: target.user, moderator: user, reason }));
+    } else if (rawId) {
+      // Ban by ID even if not in server
+      try {
+        await guild.bans.create(rawId, { deleteMessageDays: days, reason });
+        await reply(modEmbed({ action: "Ban", target: { tag: `ID: ${rawId}`, id: rawId }, moderator: user, reason }));
+      } catch { await reply(noPermission("Could not ban that user ID."), true); }
+    } else {
+      await reply(noPermission("Please provide a valid user mention or ID."), true);
+    }
+  }
+
+  else if (commandName === "unban") {
     const userId = options.getString("userid");
     const reason = options.getString("reason") || "No reason provided";
     try {
       const unbanned = await guild.members.unban(userId, reason);
-      await reply(
-        modEmbed({ action: "Unban", target: unbanned, moderator: user, reason })
-      );
+      await reply(modEmbed({ action: "Unban", target: unbanned, moderator: user, reason }));
     } catch {
-      await reply(
-        noPermission("Could not find a banned user with that ID."),
-        true
-      );
+      await reply(noPermission("Could not find a banned user with that ID."), true);
     }
-  } else if (commandName === "mute") {
-    const target = options.getMember("user");
+  }
+
+  else if (commandName === "mute") {
+    const rawId = options.getString("userid");
+    const target = options.getMember("user") ?? (rawId ? await guild.members.fetch(rawId).catch(() => null) : null);
+    if (!target) return reply(noPermission("Please provide a valid user mention or ID."), true);
     const duration = options.getInteger("duration");
     const reason = options.getString("reason") || "No reason provided";
-    if (!target.moderatable)
-      return reply(noPermission("I cannot mute this user."), true);
+    if (!target.moderatable) return reply(noPermission("I cannot mute this user."), true);
     await target.timeout(duration * 60 * 1000, reason);
-    await reply(
-      modEmbed({
-        action: "Mute",
-        target: target.user,
-        moderator: user,
-        reason,
-        extra: `Duration: ${duration} minute(s)`,
-      })
-    );
-  } else if (commandName === "unmute") {
-    const target = options.getMember("user");
-    if (!target.moderatable)
-      return reply(noPermission("I cannot unmute this user."), true);
+    await reply(modEmbed({ action: "Mute", target: target.user, moderator: user, reason, extra: `Duration: ${duration} minute(s)` }));
+  }
+
+  else if (commandName === "unmute") {
+    const rawId = options.getString("userid");
+    const target = options.getMember("user") ?? (rawId ? await guild.members.fetch(rawId).catch(() => null) : null);
+    if (!target) return reply(noPermission("Please provide a valid user mention or ID."), true);
+    if (!target.moderatable) return reply(noPermission("I cannot unmute this user."), true);
     await target.timeout(null);
-    await reply(
-      modEmbed({
-        action: "Unmute",
-        target: target.user,
-        moderator: user,
-        reason: "Timeout removed",
-      })
-    );
-  } else if (commandName === "warn") {
-    const target = options.getMember("user");
+    await reply(modEmbed({ action: "Unmute", target: target.user, moderator: user, reason: "Timeout removed" }));
+  }
+
+  else if (commandName === "warn") {
+    const rawId = options.getString("userid");
+    const target = options.getMember("user") ?? (rawId ? await guild.members.fetch(rawId).catch(() => null) : null);
+    if (!target) return reply(noPermission("Please provide a valid user mention or ID."), true);
     const reason = options.getString("reason");
     try {
-      await target.send({
-        embeds: [
-          new EmbedBuilder()
-            .setColor(0xf97316)
-            .setTitle("⚠️ You have been warned")
-            .addFields(
-              { name: "Server", value: guild.name },
-              { name: "Reason", value: reason }
-            )
-            .setTimestamp(),
-        ],
-      });
-    } catch {
-      /* DMs closed */
-    }
-    await reply(
-      modEmbed({ action: "Warn", target: target.user, moderator: user, reason })
-    );
-  } else if (commandName === "purge") {
+      await target.send({ embeds: [new EmbedBuilder().setColor(0xf97316).setTitle("⚠️ You have been warned").addFields({ name: "Server", value: guild.name }, { name: "Reason", value: reason }).setTimestamp()] });
+    } catch { /* DMs closed */ }
+    await reply(modEmbed({ action: "Warn", target: target.user, moderator: user, reason }));
+  }
+
+  else if (commandName === "purge") {
     const amount = options.getInteger("amount");
     const deleted = await interaction.channel.bulkDelete(amount, true);
-    await interaction.reply({
-      embeds: [
-        new EmbedBuilder()
-          .setColor(0x3b82f6)
-          .setDescription(`🗑️ Deleted **${deleted.size}** message(s).`),
-      ],
-      ephemeral: true,
-    });
-  } else if (commandName === "muteall" || commandName === "unmuteall") {
+    await interaction.reply({ embeds: [new EmbedBuilder().setColor(0x3b82f6).setDescription(`🗑️ Deleted **${deleted.size}** message(s).`)], ephemeral: true });
+  }
+
+  else if (commandName === "muteall" || commandName === "unmuteall") {
     const isMuting = commandName === "muteall";
     const vcOption = options.getChannel("channel");
     const vc = vcOption ?? member.voice?.channel;
-    if (!vc)
-      return reply(
-        noPermission("Please specify a voice channel or join one first."),
-        true
-      );
+    if (!vc) return reply(noPermission("Please specify a voice channel or join one first."), true);
 
     await interaction.deferReply();
     const members = vc.members.filter((m) => !m.user.bot);
     let count = 0;
     for (const [, m] of members) {
-      try {
-        await m.voice.setMute(
-          isMuting,
-          `${isMuting ? "Mute" : "Unmute"} All by ${user.tag}`
-        );
-        count++;
-      } catch {
-        /* skip */
-      }
+      try { await m.voice.setMute(isMuting, `${isMuting ? "Mute" : "Unmute"} All by ${user.tag}`); count++; }
+      catch { /* skip */ }
     }
     await interaction.editReply({
-      embeds: [
-        new EmbedBuilder()
-          .setColor(isMuting ? 0xa855f7 : 0x22c55e)
-          .setTitle(`🎙️ ${isMuting ? "Mute All" : "Unmute All"}`)
-          .addFields(
-            { name: "Channel", value: vc.name, inline: true },
-            { name: "Affected", value: `${count} member(s)`, inline: true },
-            { name: "Moderator", value: user.tag }
-          )
-          .setTimestamp(),
-      ],
+      embeds: [new EmbedBuilder()
+        .setColor(isMuting ? 0xa855f7 : 0x22c55e)
+        .setTitle(`🎙️ ${isMuting ? "Mute All" : "Unmute All"}`)
+        .addFields(
+          { name: "Channel", value: vc.name, inline: true },
+          { name: "Affected", value: `${count} member(s)`, inline: true },
+          { name: "Moderator", value: user.tag }
+        )
+        .setTimestamp()]
     });
-  } else if (commandName === "moveall") {
+  }
+
+  else if (commandName === "moveall") {
     const fromVc = options.getChannel("from") ?? member.voice?.channel;
     const toVc = options.getChannel("to");
-    if (!fromVc)
-      return reply(
-        noPermission("Please specify a source channel or join one first."),
-        true
-      );
-    if (fromVc.id === toVc.id)
-      return reply(
-        noPermission("Source and destination channels must be different."),
-        true
-      );
+    if (!fromVc) return reply(noPermission("Please specify a source channel or join one first."), true);
+    if (fromVc.id === toVc.id) return reply(noPermission("Source and destination channels must be different."), true);
 
     await interaction.deferReply();
     const members = fromVc.members.filter((m) => !m.user.bot);
     let count = 0;
     for (const [, m] of members) {
-      try {
-        await m.voice.setChannel(toVc);
-        count++;
-      } catch {
-        /* skip */
-      }
+      try { await m.voice.setChannel(toVc); count++; }
+      catch { /* skip */ }
     }
     await interaction.editReply({
-      embeds: [
-        new EmbedBuilder()
-          .setColor(0x0ea5e9)
-          .setTitle("🚀 Move All")
-          .addFields(
-            { name: "From", value: fromVc.name, inline: true },
-            { name: "To", value: toVc.name, inline: true },
-            { name: "Moved", value: `${count} member(s)`, inline: true },
-            { name: "Moderator", value: user.tag }
-          )
-          .setTimestamp(),
-      ],
+      embeds: [new EmbedBuilder()
+        .setColor(0x0ea5e9)
+        .setTitle("🚀 Move All")
+        .addFields(
+          { name: "From", value: fromVc.name, inline: true },
+          { name: "To", value: toVc.name, inline: true },
+          { name: "Moved", value: `${count} member(s)`, inline: true },
+          { name: "Moderator", value: user.tag }
+        )
+        .setTimestamp()]
     });
   }
 });
@@ -431,256 +419,142 @@ client.on("messageCreate", async (message) => {
 
   const send = (embed) => channel.send({ embeds: [embed] });
 
-  // !kick @user [reason]
+  // !kick @user|ID [reason]
   if (command === "kick") {
-    if (!member.permissions.has(PermissionFlagsBits.KickMembers))
-      return send(noPermission("You don't have permission to kick members."));
-    const target = message.mentions.members.first();
-    if (!target) return send(noPermission("Please mention a user to kick."));
+    const target = await resolveMember(guild, args[0]);
+    if (!target) return send(noPermission("Please mention a user or provide a valid user ID."));
     const reason = args.slice(1).join(" ") || "No reason provided";
     if (!target.kickable) return send(noPermission("I cannot kick this user."));
     await target.kick(reason);
-    await send(
-      modEmbed({
-        action: "Kick",
-        target: target.user,
-        moderator: author,
-        reason,
-      })
-    );
+    await send(modEmbed({ action: "Kick", target: target.user, moderator: author, reason }));
   }
 
-  // !ban @user [days] [reason]
+  // !ban @user|ID [days] [reason]
   else if (command === "ban") {
-    if (!member.permissions.has(PermissionFlagsBits.BanMembers))
-      return send(noPermission("You don't have permission to ban members."));
-    const target = message.mentions.members.first();
-    if (!target) return send(noPermission("Please mention a user to ban."));
+    const target = await resolveMember(guild, args[0]);
+    if (!target) return send(noPermission("Please mention a user or provide a valid user ID."));
     const days = parseInt(args[1]) || 0;
-    const reason =
-      args.slice(isNaN(args[1]) ? 1 : 2).join(" ") || "No reason provided";
+    const reason = args.slice(isNaN(parseInt(args[1])) ? 1 : 2).join(" ") || "No reason provided";
     if (!target.bannable) return send(noPermission("I cannot ban this user."));
     await target.ban({ deleteMessageDays: Math.min(days, 7), reason });
-    await send(
-      modEmbed({
-        action: "Ban",
-        target: target.user,
-        moderator: author,
-        reason,
-      })
-    );
+    await send(modEmbed({ action: "Ban", target: target.user, moderator: author, reason }));
   }
 
-  // !unban <userID> [reason]
+  // !unban @user|ID [reason]
   else if (command === "unban") {
-    if (!member.permissions.has(PermissionFlagsBits.BanMembers))
-      return send(noPermission("You don't have permission to unban members."));
-    const userId = args[0];
-    if (!userId)
-      return send(noPermission("Please provide a user ID to unban."));
+    const id = args[0]?.replace(/[<@!>]/g, "");
+    if (!id) return send(noPermission("Please provide a user ID or mention to unban."));
     const reason = args.slice(1).join(" ") || "No reason provided";
     try {
-      const unbanned = await guild.members.unban(userId, reason);
-      await send(
-        modEmbed({
-          action: "Unban",
-          target: unbanned,
-          moderator: author,
-          reason,
-        })
-      );
+      const unbanned = await guild.members.unban(id, reason);
+      await send(modEmbed({ action: "Unban", target: unbanned, moderator: author, reason }));
     } catch {
       await send(noPermission("Could not find a banned user with that ID."));
     }
   }
 
-  // !mute @user <minutes> [reason]
+  // !mute @user|ID <minutes> [reason]
   else if (command === "mute") {
-    if (!member.permissions.has(PermissionFlagsBits.ModerateMembers))
-      return send(noPermission("You don't have permission to mute members."));
-    const target = message.mentions.members.first();
-    if (!target) return send(noPermission("Please mention a user to mute."));
+    const target = await resolveMember(guild, args[0]);
+    if (!target) return send(noPermission("Please mention a user or provide a valid user ID."));
     const duration = parseInt(args[1]);
-    if (!duration || duration < 1)
-      return send(noPermission("Please provide a valid duration in minutes."));
+    if (!duration || duration < 1) return send(noPermission("Please provide a valid duration in minutes."));
     const reason = args.slice(2).join(" ") || "No reason provided";
-    if (!target.moderatable)
-      return send(noPermission("I cannot mute this user."));
+    if (!target.moderatable) return send(noPermission("I cannot mute this user."));
     await target.timeout(duration * 60 * 1000, reason);
-    await send(
-      modEmbed({
-        action: "Mute",
-        target: target.user,
-        moderator: author,
-        reason,
-        extra: `Duration: ${duration} minute(s)`,
-      })
-    );
+    await send(modEmbed({ action: "Mute", target: target.user, moderator: author, reason, extra: `Duration: ${duration} minute(s)` }));
   }
 
-  // !unmute @user
+  // !unmute @user|ID
   else if (command === "unmute") {
-    if (!member.permissions.has(PermissionFlagsBits.ModerateMembers))
-      return send(noPermission("You don't have permission to unmute members."));
-    const target = message.mentions.members.first();
-    if (!target) return send(noPermission("Please mention a user to unmute."));
-    if (!target.moderatable)
-      return send(noPermission("I cannot unmute this user."));
+    const target = await resolveMember(guild, args[0]);
+    if (!target) return send(noPermission("Please mention a user or provide a valid user ID."));
+    if (!target.moderatable) return send(noPermission("I cannot unmute this user."));
     await target.timeout(null);
-    await send(
-      modEmbed({
-        action: "Unmute",
-        target: target.user,
-        moderator: author,
-        reason: "Timeout removed",
-      })
-    );
+    await send(modEmbed({ action: "Unmute", target: target.user, moderator: author, reason: "Timeout removed" }));
   }
 
-  // !warn @user <reason>
+  // !warn @user|ID <reason>
   else if (command === "warn") {
-    if (!member.permissions.has(PermissionFlagsBits.ModerateMembers))
-      return send(noPermission("You don't have permission to warn members."));
-    const target = message.mentions.members.first();
-    if (!target) return send(noPermission("Please mention a user to warn."));
+    const target = await resolveMember(guild, args[0]);
+    if (!target) return send(noPermission("Please mention a user or provide a valid user ID."));
     const reason = args.slice(1).join(" ") || "No reason provided";
     try {
-      await target.send({
-        embeds: [
-          new EmbedBuilder()
-            .setColor(0xf97316)
-            .setTitle("⚠️ You have been warned")
-            .addFields(
-              { name: "Server", value: guild.name },
-              { name: "Reason", value: reason }
-            )
-            .setTimestamp(),
-        ],
-      });
-    } catch {
-      /* DMs closed */
-    }
-    await send(
-      modEmbed({
-        action: "Warn",
-        target: target.user,
-        moderator: author,
-        reason,
-      })
-    );
+      await target.send({ embeds: [new EmbedBuilder().setColor(0xf97316).setTitle("⚠️ You have been warned").addFields({ name: "Server", value: guild.name }, { name: "Reason", value: reason }).setTimestamp()] });
+    } catch { /* DMs closed */ }
+    await send(modEmbed({ action: "Warn", target: target.user, moderator: author, reason }));
   }
 
   // !purge <amount>
   else if (command === "purge") {
-    if (!member.permissions.has(PermissionFlagsBits.ManageMessages))
-      return send(
-        noPermission("You don't have permission to delete messages.")
-      );
     const amount = parseInt(args[0]);
     if (!amount || amount < 1 || amount > 100)
       return send(noPermission("Please provide a number between 1 and 100."));
     const deleted = await channel.bulkDelete(amount, true);
-    const confirmation = await send(
-      new EmbedBuilder()
-        .setColor(0x3b82f6)
-        .setDescription(`🗑️ Deleted **${deleted.size}** message(s).`)
-    );
+    const confirmation = await send(new EmbedBuilder().setColor(0x3b82f6).setDescription(`🗑️ Deleted **${deleted.size}** message(s).`));
     setTimeout(() => confirmation.delete().catch(() => {}), 5000);
   }
 
-  // !muteall [#channel-id]  — mutes everyone in a VC (mention the channel or be in one)
+  // !muteall [#channel|ID]  /  !unmuteall [#channel|ID]
   else if (command === "muteall" || command === "unmuteall") {
-    if (!member.permissions.has(PermissionFlagsBits.MuteMembers))
-      return send(noPermission("You don't have permission to mute members."));
     const isMuting = command === "muteall";
-    const mentionedChannel = message.mentions.channels.first();
-    const vc = mentionedChannel ?? member.voice?.channel;
-    if (!vc || vc.type !== ChannelType.GuildVoice)
-      return send(
-        noPermission("Please mention a voice channel or join one first.")
-      );
+    const vc = args[0]
+      ? await resolveVoiceChannel(guild, args[0])
+      : member.voice?.channel;
+    if (!vc) return send(noPermission("Please provide a voice channel mention/ID or join one first."));
 
     const members = vc.members.filter((m) => !m.user.bot);
     let count = 0;
     for (const [, m] of members) {
-      try {
-        await m.voice.setMute(
-          isMuting,
-          `${isMuting ? "Mute" : "Unmute"} All by ${author.tag}`
-        );
-        count++;
-      } catch {
-        /* skip */
-      }
+      try { await m.voice.setMute(isMuting, `${isMuting ? "Mute" : "Unmute"} All by ${author.tag}`); count++; }
+      catch { /* skip */ }
     }
-    await send(
-      new EmbedBuilder()
-        .setColor(isMuting ? 0xa855f7 : 0x22c55e)
-        .setTitle(`🎙️ ${isMuting ? "Mute All" : "Unmute All"}`)
-        .addFields(
-          { name: "Channel", value: vc.name, inline: true },
-          { name: "Affected", value: `${count} member(s)`, inline: true },
-          { name: "Moderator", value: author.tag }
-        )
-        .setTimestamp()
-    );
+    await send(new EmbedBuilder()
+      .setColor(isMuting ? 0xa855f7 : 0x22c55e)
+      .setTitle(`🎙️ ${isMuting ? "Mute All" : "Unmute All"}`)
+      .addFields(
+        { name: "Channel", value: vc.name, inline: true },
+        { name: "Affected", value: `${count} member(s)`, inline: true },
+        { name: "Moderator", value: author.tag }
+      )
+      .setTimestamp());
   }
 
-  // !moveall <#destination>  — moves everyone from your VC (or a source VC) to destination
-  // Usage: !moveall #dest  OR  !moveall #source #dest
+  // !moveall <#dest|ID>  OR  !moveall <#source|ID> <#dest|ID>
   else if (command === "moveall") {
-    if (!member.permissions.has(PermissionFlagsBits.MoveMembers))
-      return send(noPermission("You don't have permission to move members."));
-
-    const mentioned = [...message.mentions.channels.values()].filter(
-      (c) => c.type === ChannelType.GuildVoice
-    );
-
     let fromVc, toVc;
-    if (mentioned.length >= 2) {
-      [fromVc, toVc] = mentioned;
-    } else if (mentioned.length === 1) {
+    if (args.length >= 2) {
+      [fromVc, toVc] = await Promise.all([
+        resolveVoiceChannel(guild, args[0]),
+        resolveVoiceChannel(guild, args[1]),
+      ]);
+    } else if (args.length === 1) {
       fromVc = member.voice?.channel;
-      toVc = mentioned[0];
+      toVc = await resolveVoiceChannel(guild, args[0]);
     } else {
-      return send(
-        noPermission(
-          "Usage: `!moveall #destination` or `!moveall #source #destination`"
-        )
-      );
+      return send(noPermission("Usage: `!moveall #dest` or `!moveall #source #dest` (mention or ID)"));
     }
 
-    if (!fromVc)
-      return send(
-        noPermission("Please join a voice channel or specify a source channel.")
-      );
-    if (fromVc.id === toVc.id)
-      return send(
-        noPermission("Source and destination must be different channels.")
-      );
+    if (!fromVc) return send(noPermission("Please join a voice channel or provide a valid source channel ID."));
+    if (!toVc) return send(noPermission("Could not find the destination voice channel."));
+    if (fromVc.id === toVc.id) return send(noPermission("Source and destination must be different channels."));
 
     const members = fromVc.members.filter((m) => !m.user.bot);
     let count = 0;
     for (const [, m] of members) {
-      try {
-        await m.voice.setChannel(toVc);
-        count++;
-      } catch {
-        /* skip */
-      }
+      try { await m.voice.setChannel(toVc); count++; }
+      catch { /* skip */ }
     }
-    await send(
-      new EmbedBuilder()
-        .setColor(0x0ea5e9)
-        .setTitle("🚀 Move All")
-        .addFields(
-          { name: "From", value: fromVc.name, inline: true },
-          { name: "To", value: toVc.name, inline: true },
-          { name: "Moved", value: `${count} member(s)`, inline: true },
-          { name: "Moderator", value: author.tag }
-        )
-        .setTimestamp()
-    );
+    await send(new EmbedBuilder()
+      .setColor(0x0ea5e9)
+      .setTitle("🚀 Move All")
+      .addFields(
+        { name: "From", value: fromVc.name, inline: true },
+        { name: "To", value: toVc.name, inline: true },
+        { name: "Moved", value: `${count} member(s)`, inline: true },
+        { name: "Moderator", value: author.tag }
+      )
+      .setTimestamp());
   }
 
   // !help
@@ -689,30 +563,18 @@ client.on("messageCreate", async (message) => {
       new EmbedBuilder()
         .setColor(0x6366f1)
         .setTitle("🛡️ Moderation Commands")
-        .setDescription("Works as both `!command` and `/command`")
+        .setDescription("Works as both `!command` and `/command`\nAll user args accept `@mention` **or** raw ID")
         .addFields(
-          { name: "`kick @user [reason]`", value: "Kick a member" },
-          { name: "`ban @user [days] [reason]`", value: "Ban a member" },
-          { name: "`unban <userID> [reason]`", value: "Unban a member by ID" },
-          {
-            name: "`mute @user <minutes> [reason]`",
-            value: "Timeout a member",
-          },
-          { name: "`unmute @user`", value: "Remove timeout from a member" },
-          { name: "`warn @user <reason>`", value: "Warn a member via DM" },
+          { name: "`kick @user|ID [reason]`", value: "Kick a member" },
+          { name: "`ban @user|ID [days] [reason]`", value: "Ban a member" },
+          { name: "`unban @user|ID [reason]`", value: "Unban a member" },
+          { name: "`mute @user|ID <minutes> [reason]`", value: "Timeout a member" },
+          { name: "`unmute @user|ID`", value: "Remove timeout from a member" },
+          { name: "`warn @user|ID <reason>`", value: "Warn a member via DM" },
           { name: "`purge <1-100>`", value: "Bulk delete messages" },
-          {
-            name: "`muteall [#voice-channel]`",
-            value: "Server-mute everyone in a VC",
-          },
-          {
-            name: "`unmuteall [#voice-channel]`",
-            value: "Remove server-mute from everyone in a VC",
-          },
-          {
-            name: "`moveall [#source] #destination`",
-            value: "Move everyone from one VC to another",
-          }
+          { name: "`muteall [#vc|ID]`", value: "Server-mute everyone in a VC" },
+          { name: "`unmuteall [#vc|ID]`", value: "Remove server-mute from everyone in a VC" },
+          { name: "`moveall [#source|ID] #dest|ID`", value: "Move everyone from one VC to another" }
         )
         .setFooter({ text: `Prefix: ${PREFIX}` })
         .setTimestamp()
@@ -727,6 +589,4 @@ client.once("ready", async () => {
   await registerSlashCommands();
 });
 
-client
-  .login(process.env.TOKEN)
-  .catch((err) => console.error("Login error:", err));
+client.login(process.env.TOKEN).catch((err) => console.error("Login error:", err));
